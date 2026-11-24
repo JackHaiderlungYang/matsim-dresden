@@ -28,7 +28,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Compares selected plans by person ID and trip position across baseline and policy runs.
+ * Compares person-subpopulation selected plans using baseline-fixed groups.
+ * Trip counts and activity endpoints must agree before a pair is included.
  * The detailed CSV records the paired main modes and baseline purpose and beeline distance.
  * Summary rows report matched trip counts and unique people by area or demographic group.
  */
@@ -120,11 +121,14 @@ public final class PopulationReactionDetailedAnalysis {
 
 		Files.createDirectories(detailedOutput.toAbsolutePath().getParent());
 
-		try (BufferedWriter writer =
-				 Files.newBufferedWriter(detailedOutput)) {
+		try (BufferedWriter writer = Files.newBufferedWriter(detailedOutput);
+             var audit = new CSVPrinter(Files.newBufferedWriter(detailedOutput.resolveSibling(
+                 "population-reaction-matching-check.csv")), CSVFormat.DEFAULT)) {
+            audit.printRecord("policy", "person_id", "group", "status", "baseline_trips",
+                "policy_trips", "included_pairs", "excluded_baseline_trips", "excluded_policy_trips");
 
 			writer.write(
-				"person_id,age,sex,income_eur,group,policy,trip_index,purpose,"
+				"person_id,age,sex,income_eur,group,policy,trip_index,purpose,destination_activity_type,"
 					+ "baseline_mode,policy_mode,mode_changed,"
 					+ "beeline_distance_km"
 			);
@@ -140,7 +144,7 @@ public final class PopulationReactionDetailedAnalysis {
 					writer,
 					policy.getKey(),
 					baselineScenario,
-					policyScenario
+					policyScenario, audit
 				);
 			}
 		}
@@ -177,7 +181,8 @@ public final class PopulationReactionDetailedAnalysis {
 					new DemographicGroup(policy, "income", income),
 					new DemographicGroup(policy, "sex", sex),
 					new DemographicGroup(policy, "area", row.get("group")),
-					new DemographicGroup(policy, "area", "all"))) {
+					new DemographicGroup(policy, "area", "all"),
+                    new DemographicGroup(policy, "purpose", row.get("purpose")))) {
 					groups.computeIfAbsent(group, key -> new DemographicStats()).add(person, before, after);
 				}
 			}
@@ -307,23 +312,31 @@ public final class PopulationReactionDetailedAnalysis {
 		BufferedWriter writer,
 		String policyName,
 		Scenario baselineScenario,
-		Scenario policyScenario
+		Scenario policyScenario, CSVPrinter audit
 	) throws IOException {
 
 		for (Person baselinePerson :
 			baselineScenario.getPopulation()
 				.getPersons().values()) {
 
+			if (!"person".equals(baselinePerson.getAttributes().getAttribute("subpopulation"))) {
+                continue;
+            }
+
 			Person policyPerson =
 				policyScenario.getPopulation()
 					.getPersons()
 					.get(baselinePerson.getId());
 
-			if (policyPerson == null
-				|| baselinePerson.getSelectedPlan() == null
-				|| policyPerson.getSelectedPlan() == null) {
-				continue;
-			}
+            Plan selected = baselinePerson.getSelectedPlan();
+            String auditGroup = selected != null && hasActivityInsidePolicyArea(selected) ? "affected" : "outside";
+            int beforeCount = selected == null ? 0 : TripStructureUtils.getTrips(selected).size();
+            if (policyPerson == null || selected == null || policyPerson.getSelectedPlan() == null
+                || !"person".equals(policyPerson.getAttributes().getAttribute("subpopulation"))) {
+                audit.printRecord(policyName, baselinePerson.getId(), auditGroup,
+                    "missing_plan_or_person_subpopulation", beforeCount, "", 0, beforeCount, "");
+                continue;
+            }
 
 			Plan baselinePlan =
 				baselinePerson.getSelectedPlan();
@@ -347,13 +360,14 @@ public final class PopulationReactionDetailedAnalysis {
 			List<TripStructureUtils.Trip> policyTrips =
 				TripStructureUtils.getTrips(policyPlan);
 
-			// Pair by trip index; unmatched trailing trips are omitted. A changed activity
-			// sequence can pair trips with different destinations.
-			int comparableTrips =
-				Math.min(
-					baselineTrips.size(),
-					policyTrips.size()
-				);
+            // Do not shift trip indices when one plan has added or removed activities.
+            if (baselineTrips.size() != policyTrips.size()) {
+                audit.printRecord(policyName, baselinePerson.getId(), group, "different_trip_counts",
+                    baselineTrips.size(), policyTrips.size(), 0, baselineTrips.size(), policyTrips.size());
+                continue;
+            }
+            int comparableTrips = baselineTrips.size();
+            int included = 0;
 
 			for (int index = 0;
 				 index < comparableTrips;
@@ -364,6 +378,12 @@ public final class PopulationReactionDetailedAnalysis {
 
 				TripStructureUtils.Trip policyTrip =
 					policyTrips.get(index);
+
+                if (!sameActivity(baselineTrip.getOriginActivity(), policyTrip.getOriginActivity())
+                    || !sameActivity(baselineTrip.getDestinationActivity(), policyTrip.getDestinationActivity())) {
+                    continue;
+                }
+                included++;
 
 				String baselineMode =
 					identifyMainMode(
@@ -396,6 +416,7 @@ public final class PopulationReactionDetailedAnalysis {
 					policyName,
 					Integer.toString(index + 1),
 					csv(purpose),
+                    csv(baselineTrip.getDestinationActivity().getType()),
 					baselineMode,
 					policyMode,
 					Boolean.toString(
@@ -410,8 +431,20 @@ public final class PopulationReactionDetailedAnalysis {
 
 				writer.newLine();
 			}
+            audit.printRecord(policyName, baselinePerson.getId(), group,
+                included == comparableTrips ? "matched" : "activity_endpoint_mismatch",
+                comparableTrips, comparableTrips, included, comparableTrips - included, comparableTrips - included);
 		}
 	}
+
+    // Check exact activity type and location, with a one-metre coordinate tolerance.
+    private static boolean sameActivity(Activity before, Activity after) {
+        if (!java.util.Objects.equals(before.getType(), after.getType())) return false;
+        if (before.getCoord() != null && after.getCoord() != null) {
+            return CoordUtils.calcEuclideanDistance(before.getCoord(), after.getCoord()) <= 1.0;
+        }
+        return before.getLinkId() != null && before.getLinkId().equals(after.getLinkId());
+    }
 
 	private static String attribute(Person person, String... names) {
 		for (String name : names) {
@@ -455,7 +488,7 @@ public final class PopulationReactionDetailedAnalysis {
 			return "work";
 		}
 
-		if (type.startsWith("education")
+		if (type.startsWith("educ")
 			|| type.startsWith("school")
 			|| type.startsWith("university")) {
 			return "education";

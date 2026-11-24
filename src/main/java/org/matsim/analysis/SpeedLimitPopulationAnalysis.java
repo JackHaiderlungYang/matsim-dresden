@@ -25,7 +25,7 @@ import org.matsim.core.utils.geometry.transformations.TransformationFactory;
 
 /**
  * Summarises selected-plan trip counts and mode shares separately for each run.
- * Each person is grouped using activities in that run; group membership can differ across runs.
+ * Only subpopulation=person is included. Group membership is fixed from baseline activities.
  * The speed30 output filename and scenario key are retained for existing consumers of the 21 km/h results.
  */
 public final class SpeedLimitPopulationAnalysis {
@@ -67,6 +67,8 @@ public final class SpeedLimitPopulationAnalysis {
 	private static final double MAX_Y =
 		Math.max(SOUTH_WEST.getY(), NORTH_EAST.getY());
 
+	private static final Map<String, String> BASELINE_GROUPS = new LinkedHashMap<>();
+
 	private static final Path BASELINE_PLANS = Path.of(
 		"output",
 		"baseline-500",
@@ -106,6 +108,8 @@ public final class SpeedLimitPopulationAnalysis {
 	}
 
 	public static void main(String[] args) throws IOException {
+        BASELINE_GROUPS.clear();
+        Path target = args.length == 0 ? OUTPUT_CSV : Path.of(args[0]).resolve(OUTPUT_CSV.getFileName());
 
 		Map<String, GroupStatistics> baseline =
 			analyseScenario(BASELINE_PLANS);
@@ -122,14 +126,14 @@ public final class SpeedLimitPopulationAnalysis {
 		Map<String, GroupStatistics> combinedPtFrequency =
 			analyseScenario(COMBINED_PT_FREQUENCY_PLANS);
 
-		Files.createDirectories(OUTPUT_CSV.getParent());
+		Files.createDirectories(target.toAbsolutePath().getParent());
 
-		try (BufferedWriter writer = Files.newBufferedWriter(OUTPUT_CSV)) {
+		try (BufferedWriter writer = Files.newBufferedWriter(target)) {
 
 			writer.write(
 				"scenario,group,persons,total_trips,"
 					+ "car_trips,pt_trips,ride_trips,bike_trips,walk_trips,"
-					+ "car_share,pt_share,ride_share,bike_share,walk_share"
+					+ "car_share,pt_share,ride_share,bike_share,walk_share,persons_with_trips,persons_without_trips"
 			);
 			writer.newLine();
 
@@ -142,7 +146,7 @@ public final class SpeedLimitPopulationAnalysis {
 
 		System.out.println(
 			"Population-reaction analysis written to: "
-				+ OUTPUT_CSV.toAbsolutePath()
+				+ target.toAbsolutePath()
 		);
 	}
 
@@ -169,26 +173,37 @@ public final class SpeedLimitPopulationAnalysis {
 		for (Person person :
 			scenario.getPopulation().getPersons().values()) {
 
+            if (!"person".equals(person.getAttributes().getAttribute("subpopulation"))) continue;
+
 			Plan plan = person.getSelectedPlan();
 
 			if (plan == null) {
 				continue;
 			}
 
-			String group = hasActivityInsidePolicyArea(plan)
-				? "affected"
-				: "outside";
+            String id = person.getId().toString();
+            if (plansFile.equals(BASELINE_PLANS)) {
+                BASELINE_GROUPS.put(id, hasActivityInsidePolicyArea(plan) ? "affected" : "outside");
+            }
+            String group = BASELINE_GROUPS.get(id);
+            if (group == null) continue;
 
 			GroupStatistics statistics = result.get(group);
 			statistics.persons++;
 
-			TripStructureUtils.getTrips(plan).forEach(trip -> {
+			var trips = TripStructureUtils.getTrips(plan);
+            if (!trips.isEmpty()) statistics.personsWithTrips++;
+            trips.forEach(trip -> {
 				statistics.addTrip(
 					identifyMainMode(trip.getLegsOnly())
 				);
 			});
 		}
 
+        long included = result.values().stream().mapToLong(value -> value.persons).sum();
+        if (included != BASELINE_GROUPS.size()) {
+            throw new IllegalStateException("Baseline person cohort is incomplete in " + plansFile);
+        }
 		return result;
 	}
 
@@ -280,7 +295,9 @@ public final class SpeedLimitPopulationAnalysis {
 				formatShare(value.ptTrips, value.totalTrips),
 				formatShare(value.rideTrips, value.totalTrips),
 				formatShare(value.bikeTrips, value.totalTrips),
-				formatShare(value.walkTrips, value.totalTrips)
+				formatShare(value.walkTrips, value.totalTrips),
+                Long.toString(value.personsWithTrips),
+                Long.toString(value.persons - value.personsWithTrips)
 			));
 
 			writer.newLine();
@@ -303,6 +320,7 @@ public final class SpeedLimitPopulationAnalysis {
 
 		private long rideTrips;
 		private long persons;
+        private long personsWithTrips;
 		private long totalTrips;
 		private long carTrips;
 		private long ptTrips;
