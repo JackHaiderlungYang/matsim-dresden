@@ -15,7 +15,7 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 
 /**
- * Compares baseline and 21 km/h output networks by directed link ID and exports links
+ * Compares baseline and 30 km/h scenario output networks by directed link ID and exports links
  * whose free-flow speed decreased. Length is summed by direction and speeds are reported
  * in km/h. The speed30 CSV name and column name are retained for existing consumers.
  */
@@ -25,10 +25,10 @@ public final class Speed30AffectedLinksAnalysis {
 	public static void main(String[] args) throws IOException, XMLStreamException {
 		Path input = args.length > 0 ? Path.of(args[0]) : Path.of("output");
 		Path target = args.length > 1 ? Path.of(args[1])
-			: input.resolve("analysis/speed30-affected-links.csv");
+			: input.resolve("analysis/500/speed30-affected-links.csv");
 
 		Map<String, Link> baseline = readNetwork(input.resolve("baseline-500").resolve(NETWORK_FILE));
-		Map<String, Link> policy = readNetwork(input.resolve("speed21-zone-500").resolve(NETWORK_FILE));
+		Map<String, Link> policy = readNetwork(input.resolve("speed30-zone-500").resolve(NETWORK_FILE));
 		long count = 0;
 		double length = 0;
 		Files.createDirectories(target.toAbsolutePath().getParent());

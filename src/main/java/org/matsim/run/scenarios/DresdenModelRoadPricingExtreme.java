@@ -28,7 +28,7 @@ public final class DresdenModelRoadPricingExtreme extends DresdenModel {
 	private static final double TOLL_EUR = 50.0;
 
 	/*
-	 * Use the same geographical area as the 21 km/h free-flow speed scenario
+	 * Use the same geographical area as the 30 km/h speed-limit scenario
 	 * to make both policy scenarios directly comparable.
 	 */
 	private static final double MIN_LAT = 51.049;

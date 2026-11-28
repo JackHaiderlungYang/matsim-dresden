@@ -1,222 +1,102 @@
 package org.matsim.analysis;
 
-import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Scenario;
-import org.matsim.api.core.v01.population.Activity;
 import org.matsim.api.core.v01.population.Leg;
-import org.matsim.core.router.TripStructureUtils;
-
-import java.util.List;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.api.core.v01.population.Plan;
-import org.matsim.core.config.Config;
+import org.matsim.core.router.TripStructureUtils;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.population.io.PopulationReader;
 import org.matsim.core.scenario.ScenarioUtils;
-
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import org.matsim.core.utils.geometry.CoordinateTransformation;
-import org.matsim.core.utils.geometry.transformations.TransformationFactory;
+import java.util.LinkedHashMap;
 
-/**
- * Summarises selected-plan trip counts and mode shares separately for each run.
- * Only subpopulation=person is included. Group membership is fixed from baseline activities.
- * The speed30 output filename and scenario key are retained for existing consumers of the 21 km/h results.
- */
+/** Entry point for the separate 500-iteration and 100-iteration analyses. */
 public final class SpeedLimitPopulationAnalysis {
-
-	/*
-	 * The 21 km/h free-flow speed and road-pricing scenarios use the same
-	 * central Dresden policy area.
-	 */
-	private static final double MIN_LAT = 51.049;
-	private static final double MAX_LAT = 51.064;
-	private static final double MIN_LON = 13.724;
-	private static final double MAX_LON = 13.748;
-
-	private static final CoordinateTransformation WGS84_TO_NETWORK =
-		TransformationFactory.getCoordinateTransformation(
-			TransformationFactory.WGS84,
-			"EPSG:25832"
-		);
-
-	private static final Coord SOUTH_WEST =
-		WGS84_TO_NETWORK.transform(
-			new Coord(MIN_LON, MIN_LAT)
-		);
-
-	private static final Coord NORTH_EAST =
-		WGS84_TO_NETWORK.transform(
-			new Coord(MAX_LON, MAX_LAT)
-		);
-
-	private static final double MIN_X =
-		Math.min(SOUTH_WEST.getX(), NORTH_EAST.getX());
-
-	private static final double MAX_X =
-		Math.max(SOUTH_WEST.getX(), NORTH_EAST.getX());
-
-	private static final double MIN_Y =
-		Math.min(SOUTH_WEST.getY(), NORTH_EAST.getY());
-
-	private static final double MAX_Y =
-		Math.max(SOUTH_WEST.getY(), NORTH_EAST.getY());
-
-	private static final Map<String, String> BASELINE_GROUPS = new LinkedHashMap<>();
-
-	private static final Path BASELINE_PLANS = Path.of(
-		"output",
-		"baseline-500",
-		"dresden-v1.1-1pct.output_plans.xml.zst"
-	);
-
-	private static final Path SPEED21_PLANS = Path.of(
-		"output",
-		"speed21-zone-500",
-		"dresden-v1.1-1pct.output_plans.xml.zst"
-	);
-
-	private static final Path ROAD_PRICING_PLANS = Path.of(
-		"output",
-		"roadpricing-500",
-		"dresden-v1.1-1pct.output_plans.xml.zst"
-	);
-
-	private static final Path PT_FREQUENCY_PLANS = Path.of(
-		"output",
-		"pt-frequency-500",
-		"dresden-v1.1-1pct.output_plans.xml.zst"
-	);
-
-	private static final Path COMBINED_PT_FREQUENCY_PLANS = Path.of(
-		"output", "pt-frequency-3-and-62-500",
-		"dresden-v1.1-1pct.output_plans.xml.zst"
-	);
-
-	private static final Path OUTPUT_CSV = Path.of(
-		"output",
-		"analysis",
-		"speed30-population-reaction.csv"
-	);
-
-	private SpeedLimitPopulationAnalysis() {
-	}
-
-	public static void main(String[] args) throws IOException {
-        BASELINE_GROUPS.clear();
-        Path target = args.length == 0 ? OUTPUT_CSV : Path.of(args[0]).resolve(OUTPUT_CSV.getFileName());
-
-		Map<String, GroupStatistics> baseline =
-			analyseScenario(BASELINE_PLANS);
-
-		Map<String, GroupStatistics> speed21 =
-			analyseScenario(SPEED21_PLANS);
-
-		Map<String, GroupStatistics> roadPricing =
-			analyseScenario(ROAD_PRICING_PLANS);
-
-		Map<String, GroupStatistics> ptFrequency =
-			analyseScenario(PT_FREQUENCY_PLANS);
-
-		Map<String, GroupStatistics> combinedPtFrequency =
-			analyseScenario(COMBINED_PT_FREQUENCY_PLANS);
-
-		Files.createDirectories(target.toAbsolutePath().getParent());
-
-		try (BufferedWriter writer = Files.newBufferedWriter(target)) {
-
-			writer.write(
-				"scenario,group,persons,total_trips,"
-					+ "car_trips,pt_trips,ride_trips,bike_trips,walk_trips,"
-					+ "car_share,pt_share,ride_share,bike_share,walk_share,persons_with_trips,persons_without_trips"
-			);
-			writer.newLine();
-
-			writeScenario(writer, "baseline", baseline);
-			writeScenario(writer, "speed30", speed21);
-			writeScenario(writer, "roadpricing", roadPricing);
-			writeScenario(writer, "pt_frequency", ptFrequency);
-			writeScenario(writer, "pt_frequency_3_and_62", combinedPtFrequency);
-		}
-
-		System.out.println(
-			"Population-reaction analysis written to: "
-				+ target.toAbsolutePath()
-		);
-	}
-
-	private static Map<String, GroupStatistics> analyseScenario(
-		Path plansFile
-	) {
-		if (!Files.exists(plansFile)) {
-			throw new IllegalArgumentException(
-				"Plans file not found: " + plansFile.toAbsolutePath()
-			);
-		}
-
-		Config config = ConfigUtils.createConfig();
-		Scenario scenario = ScenarioUtils.createScenario(config);
-
-		new PopulationReader(scenario).readFile(
-			plansFile.toString()
-		);
-
-		Map<String, GroupStatistics> result = new LinkedHashMap<>();
-		result.put("affected", new GroupStatistics());
-		result.put("outside", new GroupStatistics());
-
-		for (Person person :
-			scenario.getPopulation().getPersons().values()) {
-
-            if (!"person".equals(person.getAttributes().getAttribute("subpopulation"))) continue;
-
-			Plan plan = person.getSelectedPlan();
-
-			if (plan == null) {
-				continue;
-			}
-
-            String id = person.getId().toString();
-            if (plansFile.equals(BASELINE_PLANS)) {
-                BASELINE_GROUPS.put(id, hasActivityInsidePolicyArea(plan) ? "affected" : "outside");
-            }
-            String group = BASELINE_GROUPS.get(id);
-            if (group == null) continue;
-
-			GroupStatistics statistics = result.get(group);
-			statistics.persons++;
-
-			var trips = TripStructureUtils.getTrips(plan);
-            if (!trips.isEmpty()) statistics.personsWithTrips++;
-            trips.forEach(trip -> {
-				statistics.addTrip(
-					identifyMainMode(trip.getLegsOnly())
-				);
-			});
-		}
-
-        long included = result.values().stream().mapToLong(value -> value.persons).sum();
-        if (included != BASELINE_GROUPS.size()) {
-            throw new IllegalStateException("Baseline person cohort is incomplete in " + plansFile);
+    private SpeedLimitPopulationAnalysis() {}
+    public static void main(String[] args) throws IOException {
+        if (args.length > 0 && "--extreme-details".equals(args[0])) {
+            Path directory = args.length > 1 ? Path.of(args[1]) : Path.of("output", "analysis", "extreme-100");
+            System.out.println("ANALYSIS: 100-iteration extremes; output: " + directory.toAbsolutePath());
+            writeExtremeComparison(directory);
+            PopulationReactionDetailedAnalysis.main(new String[]{"--extreme-details", directory.toString()});
+            return;
         }
-		return result;
-	}
+        if (args.length > 0 && args[0].startsWith("--")) {
+            throw new IllegalArgumentException("Use no arguments for 500 iterations, or --extreme-details for 100.");
+        }
+        Path directory = args.length == 0 ? Path.of("output", "analysis", "500") : Path.of(args[0]);
+        System.out.println("ANALYSIS: 500-iteration policies; output: " + directory.toAbsolutePath());
+        PopulationReactionDetailedAnalysis.main(new String[]{directory.toString()});
+    }
 
-	private static boolean hasActivityInsidePolicyArea(Plan plan) {
-
-		return plan.getPlanElements().stream()
-			.filter(Activity.class::isInstance)
-			.map(Activity.class::cast)
-			.map(Activity::getCoord)
-			.filter(coord -> coord != null)
-			.anyMatch(SpeedLimitPopulationAnalysis::isInsidePolicyArea);
-	}
-
+    private static void writeExtremeComparison(Path directory) throws IOException {
+        String[] runs = {"baseline-100", "speed-extreme-100-retry",
+            "roadpricing-extreme-100", "pt-frequency-extreme-100"};
+        Map<String, GroupStatistics> results = new LinkedHashMap<>();
+        for (String run : runs) {
+            Path plans = Path.of("output", run, "dresden-v1.1-1pct.output_plans.xml.zst");
+            if (!Files.isRegularFile(plans)) {
+                throw new IOException("Plans file not found: " + plans.toAbsolutePath());
+            }
+            System.out.println("INPUT PLANS: " + plans.toAbsolutePath());
+            Scenario scenario = ScenarioUtils.createScenario(ConfigUtils.createConfig());
+            new PopulationReader(scenario).readFile(plans.toString());
+            GroupStatistics value = new GroupStatistics();
+            for (Person person : scenario.getPopulation().getPersons().values()) {
+                if (!"person".equals(person.getAttributes().getAttribute("subpopulation"))) continue;
+                Plan plan = person.getSelectedPlan();
+                if (plan == null) continue;
+                value.persons++;
+                var trips = TripStructureUtils.getTrips(plan);
+                if (!trips.isEmpty()) value.personsWithTrips++;
+                for (var trip : trips) {
+                    String mode = identifyMainMode(trip.getLegsOnly());
+                    // Stop rather than silently change the denominator for unexpected modes.
+                    if ("other".equals(mode)) {
+                        throw new IllegalStateException("Unknown main mode in " + run
+                            + " for person " + person.getId());
+                    }
+                    value.addTrip(mode);
+                }
+            }
+            if (value.totalTrips == 0) {
+                throw new IllegalStateException("No person trips found in " + run);
+            }
+            results.put(run, value);
+        }
+        Files.createDirectories(directory);
+        Path target = directory.resolve("extreme-test-100-comparison.csv");
+        GroupStatistics baseline = results.get("baseline-100");
+        try (BufferedWriter writer = Files.newBufferedWriter(target)) {
+            writer.write("scenario,subpopulation,iterations,sample_fraction,persons_sample,"
+                + "persons_with_trips_sample,total_trips_sample,car_trips_sample,pt_trips_sample,"
+                + "ride_trips_sample,bike_trips_sample,walk_trips_sample,total_trips_scaled_100pct,"
+                + "car_trips_scaled_100pct,pt_trips_scaled_100pct,car_share_pct,pt_share_pct,"
+                + "car_share_change_pp,pt_share_change_pp,car_trips_change_sample");
+            writer.newLine();
+            for (var entry : results.entrySet()) {
+                GroupStatistics v = entry.getValue();
+                double carShare = 100.0 * v.carTrips / v.totalTrips;
+                double ptShare = 100.0 * v.ptTrips / v.totalTrips;
+                writer.write(String.format(java.util.Locale.ROOT,
+                    "%s,person,100,0.01,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%d",
+                    entry.getKey(), v.persons, v.personsWithTrips, v.totalTrips, v.carTrips,
+                    v.ptTrips, v.rideTrips, v.bikeTrips, v.walkTrips, v.totalTrips * 100,
+                    v.carTrips * 100, v.ptTrips * 100, carShare, ptShare,
+                    carShare - 100.0 * baseline.carTrips / baseline.totalTrips,
+                    ptShare - 100.0 * baseline.ptTrips / baseline.totalTrips,
+                    v.carTrips - baseline.carTrips));
+                writer.newLine();
+            }
+        }
+        System.out.println("Extreme-test comparison written to: " + target.toAbsolutePath());
+    }
 	private static String identifyMainMode(List<Leg> legs) {
 
 		boolean containsPt = legs.stream()
@@ -262,60 +142,6 @@ public final class SpeedLimitPopulationAnalysis {
 
 		return "other";
 	}
-
-	private static boolean isInsidePolicyArea(Coord coord) {
-		return coord.getX() >= MIN_X
-			&& coord.getX() <= MAX_X
-			&& coord.getY() >= MIN_Y
-			&& coord.getY() <= MAX_Y;
-	}
-
-	private static void writeScenario(
-		BufferedWriter writer,
-		String scenario,
-		Map<String, GroupStatistics> statistics
-	) throws IOException {
-
-		for (Map.Entry<String, GroupStatistics> entry :
-			statistics.entrySet()) {
-
-			GroupStatistics value = entry.getValue();
-
-			writer.write(String.join(",",
-				scenario,
-				entry.getKey(),
-				Long.toString(value.persons),
-				Long.toString(value.totalTrips),
-				Long.toString(value.carTrips),
-				Long.toString(value.ptTrips),
-				Long.toString(value.rideTrips),
-				Long.toString(value.bikeTrips),
-				Long.toString(value.walkTrips),
-				formatShare(value.carTrips, value.totalTrips),
-				formatShare(value.ptTrips, value.totalTrips),
-				formatShare(value.rideTrips, value.totalTrips),
-				formatShare(value.bikeTrips, value.totalTrips),
-				formatShare(value.walkTrips, value.totalTrips),
-                Long.toString(value.personsWithTrips),
-                Long.toString(value.persons - value.personsWithTrips)
-			));
-
-			writer.newLine();
-		}
-	}
-
-	private static String formatShare(long trips, long totalTrips) {
-		if (totalTrips == 0) {
-			return "0.0000";
-		}
-
-		return String.format(
-			java.util.Locale.ROOT,
-			"%.4f",
-			(double) trips / totalTrips
-		);
-	}
-
 	private static final class GroupStatistics {
 
 		private long rideTrips;

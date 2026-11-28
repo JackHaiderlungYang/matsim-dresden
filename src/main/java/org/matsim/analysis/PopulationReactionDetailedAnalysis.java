@@ -76,7 +76,7 @@ public final class PopulationReactionDetailedAnalysis {
 		POLICY_PLANS.put(
 			"speed30",
 			Path.of(
-				"output", "speed21-zone-500",
+				"output", "speed30-zone-500",
 				"dresden-v1.1-1pct.output_plans.xml.zst"
 			)
 		);
@@ -107,7 +107,7 @@ public final class PopulationReactionDetailedAnalysis {
 	}
 
 	private static final Path OUTPUT_CSV = Path.of(
-		"output", "analysis",
+		"output", "analysis", "500",
 		"population-reaction-detailed.csv"
 	);
 
@@ -116,8 +116,33 @@ public final class PopulationReactionDetailedAnalysis {
 
 	public static void main(String[] args) throws IOException {
 
-		Path detailedOutput = args.length == 0 ? OUTPUT_CSV : Path.of(args[0]).resolve(OUTPUT_CSV.getFileName());
-		Scenario baselineScenario = readPopulation(BASELINE_PLANS);
+        boolean extreme = args.length > 0 && "--extreme-details".equals(args[0]);
+        if (args.length > 0 && args[0].startsWith("--") && !extreme) {
+            throw new IllegalArgumentException("Supported flag: --extreme-details");
+        }
+        Path directory = extreme
+            ? (args.length > 1 ? Path.of(args[1]) : Path.of("output", "analysis", "extreme-100"))
+            : (args.length == 0 ? OUTPUT_CSV.getParent() : Path.of(args[0]));
+        Path detailedOutput = directory.resolve(OUTPUT_CSV.getFileName());
+        Path baselineFile = extreme
+            ? Path.of("output", "baseline-100", BASELINE_PLANS.getFileName().toString())
+            : BASELINE_PLANS;
+        Map<String, Path> policies = new LinkedHashMap<>(POLICY_PLANS);
+        if (extreme) {
+            policies.clear();
+            {
+                policies.put("speed_extreme_100", Path.of("output", "speed-extreme-100-retry",
+                    BASELINE_PLANS.getFileName().toString()));
+                policies.put("roadpricing_extreme_100", Path.of("output", "roadpricing-extreme-100",
+                    BASELINE_PLANS.getFileName().toString()));
+            }
+            policies.put("pt_frequency_extreme_100", Path.of("output", "pt-frequency-extreme-100",
+                BASELINE_PLANS.getFileName().toString()));
+        }
+        System.out.println("MATCHING SCOPE: subpopulation=person; "
+            + (extreme ? "100-iteration extremes" : "500-iteration policies"));
+        System.out.println("MATCHING OUTPUT: " + directory.toAbsolutePath());
+        Scenario baselineScenario = readPopulation(baselineFile);
 
 		Files.createDirectories(detailedOutput.toAbsolutePath().getParent());
 
@@ -135,7 +160,7 @@ public final class PopulationReactionDetailedAnalysis {
 			writer.newLine();
 
 			for (Map.Entry<String, Path> policy :
-				POLICY_PLANS.entrySet()) {
+				policies.entrySet()) {
 
 				Scenario policyScenario =
 					readPopulation(policy.getValue());
@@ -149,7 +174,8 @@ public final class PopulationReactionDetailedAnalysis {
 			}
 		}
 
-		writeSummaries(detailedOutput);
+        if (extreme) writeModeTransitions(detailedOutput);
+        else writePolicyResults(detailedOutput);
 
 		System.out.println(
 			"Detailed population-reaction analysis written to: "
@@ -158,66 +184,61 @@ public final class PopulationReactionDetailedAnalysis {
 	}
 
 
-	private static void writeSummaries(Path detailedOutput) throws IOException {
-		Map<DemographicGroup, DemographicStats> groups = new LinkedHashMap<>();
-		var format = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build();
-		try (var reader = Files.newBufferedReader(detailedOutput);
-			 var records = format.parse(reader)) {
-			for (var row : records) {
-				String policy = row.get("policy");
-				String person = row.get("person_id");
-				String before = row.get("baseline_mode");
-				String after = row.get("policy_mode");
-				String age = demographicBand(row.get("age"), new int[]{18, 30, 45, 65},
-					"under_18", "18_29", "30_44", "45_64", "65_plus");
-				String income = demographicBand(row.get("income_eur"), new int[]{1500, 2500, 3500},
-					"under_1500", "1500_2499", "2500_3499", "3500_plus");
-				String sex = switch (row.get("sex")) {
-					case "f" -> "female";
-					case "m" -> "male";
-					default -> "other_or_unknown";
-				};
-				for (var group : List.of(new DemographicGroup(policy, "age", age),
-					new DemographicGroup(policy, "income", income),
-					new DemographicGroup(policy, "sex", sex),
-					new DemographicGroup(policy, "area", row.get("group")),
-					new DemographicGroup(policy, "area", "all"),
-                    new DemographicGroup(policy, "purpose", row.get("purpose")))) {
-					groups.computeIfAbsent(group, key -> new DemographicStats()).add(person, before, after);
-				}
-			}
-		}
 
-		writeSummary(detailedOutput.resolveSibling("population-reaction-sociodemographic-summary.csv"), groups, false);
-		writeSummary(detailedOutput.resolveSibling("population-reaction-person-summary.csv"), groups, true);
-	}
+    /**
+     * Aggregates matched trips by main-mode pair, age band and destination purpose.
+     * Sample counts are also expanded from 1% to 100%.
+     * Unmatched trips remain in the separate matching audit; this table cannot explain motives.
+     * Rows with age_band=all and purpose=all are totals. Other rows are a separate age-purpose
+     * breakdown of the same trips. Never sum the totals together with the breakdown.
+     */
+    private static void writeModeTransitions(Path detailedOutput) throws IOException {
+        Map<List<String>, Long> counts = new LinkedHashMap<>();
+        // Each policy has its own totals: pairs, baseline car, policy car, entries, exits.
+        Map<String, long[]> balances = new LinkedHashMap<>();
+        var format = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build();
+        try (var reader = Files.newBufferedReader(detailedOutput); var rows = format.parse(reader)) {
+            for (var row : rows) {
+                String policy = row.get("policy");
+                String before = row.get("baseline_mode");
+                String after = row.get("policy_mode");
+                String age = demographicBand(row.get("age"), new int[]{18, 30, 45, 65},
+                    "under_18", "18_29", "30_44", "45_64", "65_plus");
+                for (var key : List.of(List.of(policy, "all", "all", before, after),
+                    List.of(policy, age, row.get("purpose"), before, after))) {
+                    counts.merge(key, 1L, Long::sum);
+                }
+                long[] balance = balances.computeIfAbsent(policy, key -> new long[5]);
+                balance[0]++;
+                if ("car".equals(before)) balance[1]++;
+                if ("car".equals(after)) balance[2]++;
+                if (!"car".equals(before) && "car".equals(after)) balance[3]++;
+                if ("car".equals(before) && !"car".equals(after)) balance[4]++;
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(detailedOutput.resolveSibling(
+            "mode-transitions.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy", "age_band", "purpose", "baseline_mode", "policy_mode",
+                "matched_trips_sample", "matched_trips_scaled_100pct");
+            for (var row : counts.entrySet()) {
+                var k = row.getKey();
+                csv.printRecord(k.get(0), k.get(1), k.get(2), k.get(3), k.get(4),
+                    row.getValue(), row.getValue() * 100);
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(detailedOutput.resolveSibling(
+            "car-balance-check.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy", "matched_trips_sample", "baseline_car_matched_sample",
+                "policy_car_matched_sample", "entries_to_car_sample", "exits_from_car_sample",
+                "net_car_change_matched_sample", "net_car_change_matched_scaled_100pct", "balance_consistent");
+            for (var entry : balances.entrySet()) {
+                long[] v = entry.getValue();
+                csv.printRecord(entry.getKey(), v[0], v[1], v[2], v[3], v[4], v[3] - v[4],
+                    (v[3] - v[4]) * 100, v[3] - v[4] == v[2] - v[1]);
+            }
+        }
+    }
 
-	private static void writeSummary(Path summary, Map<DemographicGroup, DemographicStats> groups, boolean areaSummary)
-		throws IOException {
-		try (var writer = Files.newBufferedWriter(summary);
-			 var csv = new CSVPrinter(writer, CSVFormat.DEFAULT)) {
-			csv.printRecord("policy", "dimension", "category", "persons", "trips",
-				"mode_changed_trips", "mode_change_rate_pct", "baseline_car_trips",
-				"policy_car_trips", "car_trip_change", "car_trip_change_pct", "car_to_pt",
-				"car_to_bike", "car_to_walk", "mode_changed_persons", "person_mode_change_rate_pct",
-				"car_to_pt_persons", "pt_to_car_trips", "pt_to_car_persons");
-			for (var entry : groups.entrySet()) {
-				var group = entry.getKey();
-				if (areaSummary != "area".equals(group.dimension())) {
-					continue;
-				}
-				var stats = entry.getValue();
-				int carChange = stats.policyCar - stats.baselineCar;
-				csv.printRecord(group.policy(), group.dimension(), group.category(),
-					stats.persons.size(), stats.trips, stats.changed, percentage(stats.changed, stats.trips),
-					stats.baselineCar, stats.policyCar, carChange, percentage(carChange, stats.baselineCar),
-					stats.carToPt, stats.carToBike, stats.carToWalk,
-					stats.changedPersons.size(), percentage(stats.changedPersons.size(), stats.persons.size()),
-					stats.carToPtPersons.size(), stats.ptToCar, stats.ptToCarPersons.size());
-			}
-		}
-		System.out.println("Population reaction summary written to: " + summary.toAbsolutePath());
-	}
 
 	private static String demographicBand(String value, int[] limits, String... labels) {
 		double number;
@@ -237,55 +258,126 @@ public final class PopulationReactionDetailedAnalysis {
 		return labels[limits.length];
 	}
 
-	private static String percentage(int count, int total) {
-		return total == 0 ? "" : String.format(Locale.ROOT, "%.2f", 100.0 * count / total);
-	}
 
-	private record DemographicGroup(String policy, String dimension, String category) {
-	}
+    private static final List<String> MODES = List.of("car", "pt", "bike", "ride", "walk");
 
-	private static final class DemographicStats {
-		private final Set<String> persons = new HashSet<>();
-		private final Set<String> changedPersons = new HashSet<>();
-		private final Set<String> carToPtPersons = new HashSet<>();
-		private final Set<String> ptToCarPersons = new HashSet<>();
-		private int trips;
-		private int changed;
-		private int baselineCar;
-		private int policyCar;
-		private int carToPt;
-		private int ptToCar;
-		private int carToBike;
-		private int carToWalk;
+    /** All presentation summaries use the same matched trips and explicit scope. */
+    private static void writePolicyResults(Path detailedOutput) throws IOException {
+        Map<List<String>, ResultStatistics> comparisons = new LinkedHashMap<>();
+        Map<List<String>, ResultStatistics> reactions = new LinkedHashMap<>();
+        Map<List<String>, ResultStatistics> transitions = new LinkedHashMap<>();
+        Map<List<String>, ResultStatistics> cross = new LinkedHashMap<>();
+        var format = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build();
+        try (var reader = Files.newBufferedReader(detailedOutput); var rows = format.parse(reader)) {
+            for (var row : rows) {
+                String policy = row.get("policy"), person = row.get("person_id");
+                String before = row.get("baseline_mode"), after = row.get("policy_mode");
+                String age = demographicBand(row.get("age"), new int[]{18, 30, 45, 65},
+                    "under_18", "18_29", "30_44", "45_64", "65_plus");
+                String purpose = row.get("purpose");
+                String local = "affected".equals(row.get("group")) ? "activity_inside" : "activity_outside";
+                // Overall and local scopes are separate views, not additive categories.
+                for (String scope : List.of("all_person", local)) {
+                    comparisons.computeIfAbsent(List.of(policy, scope), k -> new ResultStatistics()).add(person, before, after);
+                    for (var key : List.of(List.of(policy, scope, "age", age),
+                        List.of(policy, scope, "purpose", purpose))) {
+                        reactions.computeIfAbsent(key, k -> new ResultStatistics()).add(person, before, after);
+                    }
+                    transitions.computeIfAbsent(List.of(policy, scope, before, after),
+                        k -> new ResultStatistics()).add(person, before, after);
+                    cross.computeIfAbsent(List.of(policy, scope, age, purpose, before, after),
+                        k -> new ResultStatistics()).add(person, before, after);
+                }
+            }
+        }
+        Path directory = detailedOutput.getParent();
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(directory.resolve("policy-comparison.csv")), CSVFormat.DEFAULT)) {
+            var header = new java.util.ArrayList<String>(List.of("policy", "scope", "sample_fraction",
+                "matched_persons_sample", "matched_persons_scaled_100pct", "matched_trips_sample", "matched_trips_scaled_100pct"));
+            for (String mode : MODES) header.addAll(List.of("baseline_"+mode+"_sample", "policy_"+mode+"_sample",
+                "baseline_"+mode+"_scaled_100pct", "policy_"+mode+"_scaled_100pct",
+                "baseline_"+mode+"_share_pct", "policy_"+mode+"_share_pct", mode+"_share_change_pp"));
+            csv.printRecord(header);
+            for (var entry : comparisons.entrySet()) {
+                var k = entry.getKey(); var v = entry.getValue();
+                var values = new java.util.ArrayList<Object>(List.of(k.get(0), k.get(1), 0.01,
+                    v.persons.size(), v.persons.size()*100L, v.trips, v.trips*100));
+                for (int i=0;i<MODES.size();i++) values.addAll(List.of(v.before[i],v.after[i],v.before[i]*100,v.after[i]*100,
+                    percent(v.before[i],v.trips),percent(v.after[i],v.trips),percent(v.after[i]-v.before[i],v.trips)));
+                csv.printRecord(values);
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(directory.resolve("who-reacts.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy","scope","dimension","category","matched_persons_sample","matched_trips_sample",
+                "changed_persons_sample","changed_trips_sample","changed_person_rate_pct","changed_trip_rate_pct",
+                "baseline_car_trips_sample","entries_to_car_sample","exits_from_car_sample","net_car_change_sample",
+                "car_exit_rate_pct_of_baseline_car_trips","matched_persons_scaled_100pct","matched_trips_scaled_100pct",
+                "changed_persons_scaled_100pct","changed_trips_scaled_100pct","entries_to_car_scaled_100pct",
+                "exits_from_car_scaled_100pct","net_car_change_scaled_100pct");
+            for (var entry : reactions.entrySet()) {
+                var k=entry.getKey(); var v=entry.getValue();
+                csv.printRecord(k.get(0),k.get(1),k.get(2),k.get(3),v.persons.size(),v.trips,v.changedPersons.size(),v.changed,
+                    percent(v.changedPersons.size(),v.persons.size()),percent(v.changed,v.trips),v.before[0],v.entries,v.exits,
+                    v.entries-v.exits,percent(v.exits,v.before[0]),v.persons.size()*100L,v.trips*100,v.changedPersons.size()*100L,
+                    v.changed*100,v.entries*100,v.exits*100,(v.entries-v.exits)*100);
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(directory.resolve("mode-transitions.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy","scope","baseline_mode","policy_mode","trips_sample","persons_sample","trips_scaled_100pct","persons_scaled_100pct");
+            for (var entry:transitions.entrySet()) {
+                var k=entry.getKey(); var v=entry.getValue();
+                csv.printRecord(k.get(0),k.get(1),k.get(2),k.get(3),v.trips,v.persons.size(),v.trips*100,v.persons.size()*100L);
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(directory.resolve("age-purpose-transitions.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy","scope","age_band","purpose","baseline_mode","policy_mode",
+                "trips_sample","persons_sample","trips_scaled_100pct","persons_scaled_100pct");
+            for (var entry:cross.entrySet()) {
+                var k=entry.getKey(); var v=entry.getValue();
+                csv.printRecord(k.get(0),k.get(1),k.get(2),k.get(3),k.get(4),k.get(5),v.trips,v.persons.size(),v.trips*100,v.persons.size()*100L);
+            }
+        }
+        try (var csv = new CSVPrinter(Files.newBufferedWriter(directory.resolve("car-balance-check.csv")), CSVFormat.DEFAULT)) {
+            csv.printRecord("policy","scope","matched_trips_sample","baseline_car_matched_sample","policy_car_matched_sample",
+                "entries_to_car_sample","exits_from_car_sample","net_car_change_matched_sample","balance_consistent");
+            for (var entry:comparisons.entrySet()) {
+                var k=entry.getKey(); var v=entry.getValue();
+                csv.printRecord(k.get(0),k.get(1),v.trips,v.before[0],v.after[0],v.entries,v.exits,v.entries-v.exits,
+                    v.entries-v.exits==v.after[0]-v.before[0]);
+            }
+        }
+        Files.writeString(directory.resolve("README_RESULTS.txt"),
+            "500 iterations; baseline-500 versus four policy variants; subpopulation=person only.\n"
+            + "Main presentation scope: all_person. activity_inside/outside are separate baseline-fixed activity cohorts.\n"
+            + "Do not add all_person to the local scopes. These cohorts are not a complete policy-exposure definition.\n"
+            + "All summaries use matched trips, not baseline-car trips only. Unmatched trips are in matching-check.\n"
+            + "Persons are unique within a row; one person can occur in several purposes and mode pairs. Do not sum such person counts.\n"
+            + "Sample counts refer to 1%; scaled_100pct counts multiply by 100. Rates use the explicitly named denominator.\n"
+            + "Shares include all five modes. Car change is entries minus exits; it does not mean all other trips are unchanged.\n"
+            + "An empty rate means denominator zero. Cross tables count observed matching outcomes, not individual motives.\n"
+            + "policy-comparison: overall comparison; who-reacts: age/purpose; mode-transitions: Sankey-ready mode pairs;\n"
+            + "age-purpose-transitions: joint age/purpose/mode pairs; detailed/matching-check: audit; car-balance: arithmetic check.\n"
+            + "Spatial bridge and residential results were retained separately; traffic volumes are not unique-person counts.\n");
+    }
 
-		private void add(String person, String before, String after) {
-			persons.add(person);
-			trips++;
-			if (!before.equals(after)) {
-				changed++;
-				changedPersons.add(person);
-			}
-			if ("car".equals(after)) {
-				policyCar++;
-				if ("pt".equals(before)) {
-					ptToCar++;
-					ptToCarPersons.add(person);
-				}
-			}
-			if ("car".equals(before)) {
-				baselineCar++;
-				switch (after) {
-					case "pt" -> {
-						carToPt++;
-						carToPtPersons.add(person);
-					}
-					case "bike" -> carToBike++;
-					case "walk" -> carToWalk++;
-					default -> { }
-				}
-			}
-		}
-	}
+    private static String percent(long count, long total) {
+        return total==0 ? "" : String.format(Locale.ROOT,"%.6f",100.0*count/total);
+    }
+
+    private static final class ResultStatistics {
+        private long trips, changed, entries, exits;
+        private final long[] before = new long[5], after = new long[5];
+        private final Set<String> persons = new HashSet<>(), changedPersons = new HashSet<>();
+        private void add(String person, String from, String to) {
+            int b=MODES.indexOf(from), a=MODES.indexOf(to);
+            if (b<0 || a<0) throw new IllegalArgumentException("Unknown main mode: "+from+" -> "+to);
+            trips++; persons.add(person); before[b]++; after[a]++;
+            if (!from.equals(to)) {changed++;changedPersons.add(person);}
+            if (b!=0 && a==0) entries++;
+            if (b==0 && a!=0) exits++;
+        }
+    }
+
 
 	private static Scenario readPopulation(Path plansFile) {
 
@@ -296,6 +388,7 @@ public final class PopulationReactionDetailedAnalysis {
 			);
 		}
 
+        System.out.println("INPUT PLANS: " + plansFile.toAbsolutePath());
 		Scenario scenario =
 			ScenarioUtils.createScenario(
 				ConfigUtils.createConfig()

@@ -11,7 +11,7 @@ import org.matsim.core.utils.geometry.CoordinateTransformation;
 import org.matsim.core.utils.geometry.transformations.TransformationFactory;
 
 /**
- * Reduces free-flow speed to approximately 21 km/h on car-accessible links with a baseline
+ * Models a 30 km/h speed limit using approximately 21 km/h free-flow speed on links with a baseline
  * free-flow speed of 34–36 km/h and a midpoint inside the central Dresden policy area.
  */
 public final class DresdenModelSpeedLimit extends DresdenModel {
@@ -20,7 +20,9 @@ public final class DresdenModelSpeedLimit extends DresdenModel {
 		LogManager.getLogger(DresdenModelSpeedLimit.class);
 
 	/*
-	 * Scale selected links from approximately 35 to 21 km/h free-flow speed.
+	 * Model the 50 to 30 km/h speed-limit intervention using the existing 0.7 network factor.
+	 * The resulting model free-flow speeds are approximately 35 and 21 km/h.
+	 * Network preparation source: Makefile, network-from-sumo --free-speed-factor 0.7.
 	 * The baseline free-flow speed is characteristic of posted 50 km/h roads
 	 * in the Dresden network. The scenario updates link freespeed only.
 	 */
@@ -141,7 +143,7 @@ public final class DresdenModelSpeedLimit extends DresdenModel {
 			link.setFreespeed(policySpeed);
 
 			log.info(
-				"21 km/h free-flow speed scenario, link {}: {} km/h -> {} km/h; "
+				"30 km/h speed-limit scenario, link {}: {} km/h -> {} km/h; "
 					+ "length = {} m",
 				link.getId(),
 				originalSpeedKmh,
@@ -160,13 +162,13 @@ public final class DresdenModelSpeedLimit extends DresdenModel {
 		 */
 		if (modifiedLinks == 0) {
 			throw new IllegalStateException(
-				"No links were selected for the 21 km/h free-flow speed scenario. "
+				"No links were selected for the 30 km/h speed-limit scenario. "
 					+ "Check the coordinates and network CRS."
 			);
 		}
 
 		log.info(
-			"21 km/h free-flow speed scenario completed using factor {}. "
+			"30 km/h speed-limit scenario completed using factor {}. "
 				+ "Modified links: {}. Total link length: {} km.",
 			SPEED_REDUCTION_FACTOR,
 			modifiedLinks,

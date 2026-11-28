@@ -28,7 +28,7 @@ public final class A4BridgeVolumeAnalysis {
 	private static final String SOUTHWEST_LINK = "318199257";
 	private static final List<String> RUNS = List.of(
 		"baseline-500",
-		"speed21-zone-500",
+		"speed30-zone-500",
 		"roadpricing-500",
 		"pt-frequency-500"
 	);
@@ -36,7 +36,7 @@ public final class A4BridgeVolumeAnalysis {
 	public static void main(String[] args) throws IOException, javax.xml.stream.XMLStreamException {
 		Path input = args.length > 0 ? Path.of(args[0]) : Path.of("output");
 		Path result = args.length > 1 ? Path.of(args[1])
-			: input.resolve("analysis/a4-bridge-car-volume.csv");
+			: input.resolve("analysis/500/a4-bridge-car-volume.csv");
 
 		var volumes = new LinkedHashMap<String, BridgeVolume>();
 		var allVolumes = new LinkedHashMap<String, Map<String, Double>>();
